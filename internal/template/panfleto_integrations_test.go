@@ -40,7 +40,7 @@ func TestPanfletoMCPPanelRendersWithoutInlineStyleOrScript(t *testing.T) {
 		"a user with no token is offered one, and shown none": {
 			extra:      map[string]any{},
 			mustHave:   []string{"Generate MCP token", "/integration/mcp/generate"},
-			mustNotHav: []string{"/api/mcp?token=", "Rotate now"},
+			mustNotHav: []string{"/mcp?token=", "Rotate now"},
 		},
 		"an ordinary visit shows the token's age and use, but NOT the token": {
 			// The credential must not be in the page's HTML just because Settings was opened - an

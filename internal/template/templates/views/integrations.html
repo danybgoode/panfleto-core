@@ -35,8 +35,8 @@
         {{ if .mcpToken }}
         <p class="hint">This URL contains a credential. Anyone who has it can read and change your feeds. It is shown only on this page load — reload and it is hidden again.</p>
         <label for="mcp-url">Your MCP URL</label>
-        <input type="text" id="mcp-url" value="https://panfleto.win/api/mcp?token={{ .mcpToken }}" readonly spellcheck="false">
-        <p><strong>Recommended where your client supports it</strong> (Cursor, Continue, Claude Code): send the token as a header instead, to <code>https://panfleto.win/api/mcp</code> — <code>Authorization: Bearer &lt;your token&gt;</code>. A URL is logged by proxies and kept in browser history; a header is not.</p>
+        <input type="text" id="mcp-url" value="https://panfleto.com.mx/mcp?token={{ .mcpToken }}" readonly spellcheck="false">
+        <p><strong>Recommended where your client supports it</strong> (Cursor, Continue, Claude Code): send the token as a header instead, to <code>https://panfleto.com.mx/mcp</code> — <code>Authorization: Bearer &lt;your token&gt;</code>. A URL is logged by proxies and kept in browser history; a header is not.</p>
         <p><strong>Claude Users:</strong> <a href="https://claude.ai/customize/connectors?modal=add-custom-connector" target="_blank" rel="noopener noreferrer">Click here to add the connector</a>, then paste your MCP URL above. claude.ai's custom connectors cannot reliably send request headers yet, so the URL form is the one to use there — it is fully supported and is not going away.</p>
         {{ else }}
         <form method="post" action="{{ routePath "/integration/mcp/reveal" }}">
