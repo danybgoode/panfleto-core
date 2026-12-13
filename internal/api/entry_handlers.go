@@ -6,9 +6,14 @@ package api // import "miniflux.app/v2/internal/api"
 import (
 	json_parser "encoding/json"
 	"errors"
+	"net"
 	"net/http"
+	"net/url"
 	"strconv"
+	"strings"
 	"time"
+
+	"github.com/PuerkitoBio/goquery"
 
 	"miniflux.app/v2/internal/config"
 	"miniflux.app/v2/internal/crypto"
@@ -21,6 +26,7 @@ import (
 	"miniflux.app/v2/internal/reader/readingtime"
 	"miniflux.app/v2/internal/reader/sanitizer"
 	"miniflux.app/v2/internal/storage"
+	"miniflux.app/v2/internal/urllib"
 	"miniflux.app/v2/internal/validator"
 )
 
@@ -510,13 +516,24 @@ func (h *handler) fetchContentHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := processor.ProcessEntryWebPage(feed, entry, user); err != nil {
+	fetchOptions, err := parseFetchContentOptions(r, entry, feed)
+	if err != nil {
+		response.JSONBadRequest(w, r, err)
+		return
+	}
+	if fetchOptions.CitedURL != "" {
+		err = processor.ProcessEntryWebPageAtURL(feed, entry, user, fetchOptions.CitedURL, fetchOptions.ForceFallback)
+	} else if fetchOptions.ForceFallback {
+		err = processor.ProcessEntryWebPageWithFallback(feed, entry, user)
+	} else {
+		err = processor.ProcessEntryWebPage(feed, entry, user)
+	}
+	if err != nil {
 		response.JSONServerError(w, r, err)
 		return
 	}
 
-	shouldUpdateContent := request.QueryBoolParam(r, "update_content", false)
-	if shouldUpdateContent {
+	if fetchOptions.UpdateContent {
 		if err := h.store.UpdateEntryTitleAndContent(entry); err != nil {
 			response.JSONServerError(w, r, err)
 			return
@@ -524,6 +541,115 @@ func (h *handler) fetchContentHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	response.JSON(w, r, entryContentResponse{Content: mediaproxy.RewriteDocumentWithAbsoluteProxyURL(entry.Content), ReadingTime: entry.ReadingTime})
+}
+
+type fetchContentOptions struct {
+	CitedURL      string
+	ForceFallback bool
+	UpdateContent bool
+}
+
+func parseFetchContentOptions(r *http.Request, entry *model.Entry, feed *model.Feed) (fetchContentOptions, error) {
+	options := fetchContentOptions{
+		ForceFallback: request.QueryBoolParam(r, "force_fallback", false),
+		UpdateContent: request.QueryBoolParam(r, "update_content", false),
+	}
+	if !request.QueryBoolParam(r, "fetch_cited", false) {
+		return options, nil
+	}
+	if options.UpdateContent {
+		return fetchContentOptions{}, errors.New("cited source content cannot replace the feed entry")
+	}
+	if !isTechmemeFeed(feed) {
+		return fetchContentOptions{}, errors.New("fetch_cited is only supported for Techmeme entries")
+	}
+	options.CitedURL = extractCitedArticleURL(entry.Content, entry.Title)
+	if options.CitedURL == "" {
+		return fetchContentOptions{}, errors.New("entry has no cited article URL")
+	}
+	return options, nil
+}
+
+func isTechmemeFeed(feed *model.Feed) bool {
+	for _, raw := range []string{feed.SiteURL, feed.FeedURL} {
+		parsed, err := url.Parse(raw)
+		if err != nil {
+			continue
+		}
+		host := strings.ToLower(parsed.Hostname())
+		host = strings.TrimSuffix(host, ".")
+		host = strings.TrimPrefix(host, "www.")
+		if host == "techmeme.com" || strings.HasSuffix(host, ".techmeme.com") {
+			return true
+		}
+	}
+	return false
+}
+
+func extractCitedArticleURL(content, title string) string {
+	document, err := goquery.NewDocumentFromReader(strings.NewReader(content))
+	if err != nil {
+		return ""
+	}
+
+	normalizedTitle := strings.ToLower(strings.Join(strings.Fields(title), " "))
+	firstEligibleURL := ""
+	citedURL := ""
+	document.Find("a[href]").EachWithBreak(func(_ int, anchor *goquery.Selection) bool {
+		href, exists := anchor.Attr("href")
+		if !exists {
+			return true
+		}
+		parsed, err := url.Parse(strings.TrimSpace(href))
+		if err != nil || parsed == nil {
+			return true
+		}
+		scheme := strings.ToLower(parsed.Scheme)
+		if !parsed.IsAbs() || (scheme != "http" && scheme != "https") || parsed.Hostname() == "" || parsed.User != nil {
+			return true
+		}
+
+		host := strings.TrimSuffix(strings.ToLower(parsed.Hostname()), ".")
+		host = strings.TrimPrefix(host, "www.")
+		if host == "localhost" || strings.HasSuffix(host, ".localhost") {
+			return true
+		}
+		ipHost := strings.Split(host, "%")[0]
+		if ip := net.ParseIP(ipHost); ip != nil && urllib.IsNonPublicIP(ip) {
+			return true
+		}
+		if strings.Contains(host, ":") && net.ParseIP(ipHost) == nil {
+			return true
+		}
+		for _, excluded := range []string{
+			"techmeme.com", "twitter.com", "x.com", "bsky.app", "facebook.com", "linkedin.com",
+			"instagram.com", "threads.net", "youtube.com", "youtu.be", "reddit.com", "mastodon.social", "mastodon.online",
+			"t.co", "bit.ly", "buff.ly", "ow.ly", "tinyurl.com",
+			"tiny.cc", "goo.gl", "is.gd", "rb.gy", "rebrand.ly", "shorturl.at", "bit.do",
+			"lnkd.in", "news.ycombinator.com", "doubleclick.net", "googleadservices.com", "taboola.com", "outbrain.com",
+		} {
+			if host == excluded || strings.HasSuffix(host, "."+excluded) {
+				return true
+			}
+		}
+
+		parsed.Fragment = ""
+		candidateURL := parsed.String()
+		if firstEligibleURL == "" {
+			firstEligibleURL = candidateURL
+		}
+
+		label := strings.ToLower(strings.Join(strings.Fields(anchor.Text()), " "))
+		if len(label) >= 20 && strings.Contains(normalizedTitle, label) {
+			citedURL = candidateURL
+			return false
+		}
+		return true
+	})
+	if citedURL != "" {
+		return citedURL
+	}
+	return firstEligibleURL
 }
 
 func (h *handler) getEntryIDsHandler(w http.ResponseWriter, r *http.Request) {

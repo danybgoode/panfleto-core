@@ -12,9 +12,14 @@ import (
 )
 
 func TestWallhopRequestURL(t *testing.T) {
+	setConfig(t, nil)
 	got, ok := wallhopRequestURL("https://example.com/article?part=1&lang=es")
 	if !ok || got != "https://wallhop.io/api/https://example.com/article?part=1&lang=es" {
 		t.Fatalf("request URL = %q, %v", got, ok)
+	}
+	got, ok = wallhopRequestURL("https://example.com/article#access_token=secret")
+	if !ok || got != "https://wallhop.io/api/https://example.com/article" {
+		t.Fatalf("fragment should not be sent to WallHop, got %q, %v", got, ok)
 	}
 	for _, invalid := range []string{"", "javascript:alert(1)", "https://user:secret@example.com/a", "//example.com/a", "http://localhost/a", "http://127.0.0.1/a", "http://192.168.1.1/a", "https://example.com/a?access_token=secret"} {
 		if _, ok := wallhopRequestURL(invalid); ok {

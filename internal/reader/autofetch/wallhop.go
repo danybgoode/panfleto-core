@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"log/slog"
 	"net/http"
-	"net/netip"
 	"net/url"
 	"strings"
 	"sync"
@@ -47,25 +46,12 @@ var (
 )
 
 func wallhopRequestURL(pageURL string) (string, bool) {
+	if !isSafeFallbackURL(pageURL) {
+		return "", false
+	}
 	parsed, err := url.Parse(pageURL)
-	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" || parsed.User != nil {
+	if err != nil {
 		return "", false
-	}
-	host := strings.ToLower(parsed.Hostname())
-	if host == "localhost" || strings.HasSuffix(host, ".localhost") {
-		return "", false
-	}
-	if address, err := netip.ParseAddr(host); err == nil &&
-		(address.IsPrivate() || address.IsLoopback() || address.IsLinkLocalUnicast() || address.IsUnspecified()) {
-		return "", false
-	}
-	for key := range parsed.Query() {
-		lower := strings.ToLower(key)
-		if strings.Contains(lower, "token") || strings.Contains(lower, "secret") ||
-			strings.Contains(lower, "password") || strings.Contains(lower, "auth") ||
-			strings.Contains(lower, "api_key") || strings.Contains(lower, "apikey") {
-			return "", false
-		}
 	}
 	parsed.Fragment = ""
 	// Wallhop's published path format is /api/https://host/path, including the target query string.
@@ -128,10 +114,6 @@ func (g *wallhopGuard) store(pageURL, baseURL, content string, now time.Time) {
 }
 
 func fetchFromWallhop(pageURL string) (baseURL, content string) {
-	requestURL, ok := wallhopRequestURL(pageURL)
-	if !ok {
-		return "", ""
-	}
 	if cached, found, wait := wallhopState.begin(pageURL, wallhopNow()); found {
 		return cached.baseURL, cached.content
 	} else if wait < 0 {
@@ -141,13 +123,18 @@ func fetchFromWallhop(pageURL string) (baseURL, content string) {
 	} else if wait > 0 {
 		wallhopSleep(wait)
 	}
+	// Re-resolve after any rate-limit sleep, immediately before sending the URL to WallHop.
+	requestURL, ok := wallhopRequestURL(pageURL)
+	if !ok {
+		return "", ""
+	}
 
 	response, clientErr := wallhopExecute(requestURL)
 	handler := fetcher.NewResponseHandler(response, clientErr)
 	defer handler.Close()
 	wallhopState.observe(response, clientErr, wallhopNow())
 	if err := handler.LocalizedError(); err != nil {
-		slog.Warn("Fetch fallback wallhop missed", slog.String("entry_url", pageURL), slog.Any("error", err.Error()))
+		slog.Warn("Fetch fallback wallhop missed", slog.String("entry_url", redactedURLForLog(pageURL)), slog.Any("error", err.Error()))
 		return "", ""
 	}
 	if !strings.HasPrefix(strings.ToLower(handler.ContentType()), "application/json") {

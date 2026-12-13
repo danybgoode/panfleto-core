@@ -6,6 +6,7 @@ package autofetch // import "miniflux.app/v2/internal/reader/autofetch"
 import (
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"strings"
 	"testing"
@@ -18,6 +19,9 @@ import (
 
 func setConfig(t *testing.T, env map[string]string) {
 	t.Helper()
+	originalLookup := lookupFallbackHost
+	lookupFallbackHost = func(string) ([]net.IP, error) { return []net.IP{net.ParseIP("8.8.8.8")}, nil }
+	t.Cleanup(func() { lookupFallbackHost = originalLookup })
 	for key, value := range env {
 		t.Setenv(key, value)
 	}
@@ -66,6 +70,104 @@ func TestFetchKeepsAFullDirectScrapeAndSkipsTheFallback(t *testing.T) {
 	}
 	if chain.stepHits != 0 {
 		t.Fatalf("a full direct scrape must not call the fallback, it was called %d times", chain.stepHits)
+	}
+}
+
+func TestFetchWithFallbackUsesACompleteProviderResultAfterAFullDirectScrape(t *testing.T) {
+	setConfig(t, map[string]string{"FETCH_FALLBACK_CHAIN": "unwall", "FETCH_THIN_CONTENT_THRESHOLD": "100"})
+	chain := &fakeChain{direct: paragraph(500), fallback: paragraph(200)}
+	chain.install(t)
+
+	baseURL, content, err := FetchWithFallback(nil, &model.Feed{}, "https://example.org/a")
+	if err != nil || content != paragraph(200) || baseURL != "https://unwall.example/base" {
+		t.Fatalf("expected the complete provider result even when the direct scrape is longer, got %q, %q, %v", baseURL, content, err)
+	}
+	if chain.stepHits != 1 {
+		t.Fatalf("expected one forced provider attempt, got %d", chain.stepHits)
+	}
+}
+
+func TestFetchWithFallbackKeepsTheLongerDirectResultWhenProviderIsThin(t *testing.T) {
+	setConfig(t, map[string]string{"FETCH_FALLBACK_CHAIN": "unwall", "FETCH_THIN_CONTENT_THRESHOLD": "100"})
+	chain := &fakeChain{direct: paragraph(500), fallback: paragraph(50)}
+	chain.install(t)
+
+	baseURL, content, err := FetchWithFallback(nil, &model.Feed{}, "https://example.org/a")
+	if err != nil || content != paragraph(500) || baseURL != "https://example.org/a" {
+		t.Fatalf("expected the longer direct result when the provider is thin, got %q, %q, %v", baseURL, content, err)
+	}
+	if chain.stepHits != 1 {
+		t.Fatalf("expected one forced provider attempt, got %d", chain.stepHits)
+	}
+}
+
+func TestFetchWithFallbackExhaustsProvidersAndKeepsTheLongestCompleteResult(t *testing.T) {
+	setConfig(t, map[string]string{"FETCH_FALLBACK_CHAIN": "unwall,wallhop", "FETCH_THIN_CONTENT_THRESHOLD": "100"})
+	originalScrape, originalSteps := scrapeWebsite, fallbackSteps
+	t.Cleanup(func() { scrapeWebsite, fallbackSteps = originalScrape, originalSteps })
+	scrapeWebsite = func(_ *fetcher.RequestBuilder, pageURL, _ string) (string, string, error) {
+		return pageURL, paragraph(500), nil
+	}
+	calls := []string{}
+	fallbackSteps = map[string]step{
+		"unwall": func(_ string) (string, string) {
+			calls = append(calls, "unwall")
+			return "https://unwall.example/base", paragraph(250)
+		},
+		"wallhop": func(_ string) (string, string) {
+			calls = append(calls, "wallhop")
+			return "https://wallhop.example/base", paragraph(200)
+		},
+	}
+
+	baseURL, content, err := FetchWithFallback(nil, &model.Feed{}, "https://example.org/a")
+	if err != nil || content != paragraph(250) || baseURL != "https://unwall.example/base" {
+		t.Fatalf("expected the longest complete provider result, got %q, %q, %v", baseURL, content, err)
+	}
+	if strings.Join(calls, ",") != "unwall,wallhop" {
+		t.Fatalf("expected the forced chain to exhaust providers in configured order, got %v", calls)
+	}
+}
+
+func TestFetchWithFallbackPrefersALongerLaterCompleteProvider(t *testing.T) {
+	setConfig(t, map[string]string{"FETCH_FALLBACK_CHAIN": "unwall,wallhop", "FETCH_THIN_CONTENT_THRESHOLD": "100"})
+	originalScrape, originalSteps := scrapeWebsite, fallbackSteps
+	t.Cleanup(func() { scrapeWebsite, fallbackSteps = originalScrape, originalSteps })
+	scrapeWebsite = func(_ *fetcher.RequestBuilder, pageURL, _ string) (string, string, error) {
+		return pageURL, paragraph(500), nil
+	}
+	fallbackSteps = map[string]step{
+		"unwall":  func(_ string) (string, string) { return "https://unwall.example/base", paragraph(150) },
+		"wallhop": func(_ string) (string, string) { return "https://wallhop.example/base", paragraph(250) },
+	}
+
+	baseURL, content, err := FetchWithFallback(nil, &model.Feed{}, "https://example.org/a")
+	if err != nil || content != paragraph(250) || baseURL != "https://wallhop.example/base" {
+		t.Fatalf("expected the longer later provider result, got %q, %q, %v", baseURL, content, err)
+	}
+}
+
+func TestFetchWithFallbackKeepsACompleteProviderResultOverLaterThinHTML(t *testing.T) {
+	setConfig(t, map[string]string{"FETCH_FALLBACK_CHAIN": "unwall,wallhop", "FETCH_THIN_CONTENT_THRESHOLD": "100"})
+	originalScrape, originalSteps := scrapeWebsite, fallbackSteps
+	t.Cleanup(func() { scrapeWebsite, fallbackSteps = originalScrape, originalSteps })
+	scrapeWebsite = func(_ *fetcher.RequestBuilder, pageURL, _ string) (string, string, error) {
+		return pageURL, paragraph(500), nil
+	}
+	complete := paragraph(250)
+	markupHeavyThin := `<p data-noise="` + strings.Repeat("x", 1000) + `">short</p>`
+	fallbackSteps = map[string]step{
+		"unwall": func(_ string) (string, string) {
+			return "https://unwall.example/base", complete
+		},
+		"wallhop": func(_ string) (string, string) {
+			return "https://wallhop.example/base", markupHeavyThin
+		},
+	}
+
+	baseURL, content, err := FetchWithFallback(nil, &model.Feed{}, "https://example.org/a")
+	if err != nil || content != complete || baseURL != "https://unwall.example/base" {
+		t.Fatalf("a later thin provider must not replace a complete provider result, got %q, %q, %v", baseURL, content, err)
 	}
 }
 
@@ -128,6 +230,20 @@ func TestFetchWithAnEmptyChainIsTodaysScraper(t *testing.T) {
 	}
 }
 
+func TestFetchNeverSendsSignedArticleURLsToThirdPartyProviders(t *testing.T) {
+	setConfig(t, map[string]string{"FETCH_FALLBACK_CHAIN": "unwall,wallhop", "FETCH_THIN_CONTENT_THRESHOLD": "100"})
+	chain := &fakeChain{direct: paragraph(10), fallback: paragraph(900)}
+	chain.install(t)
+
+	_, content, err := Fetch(nil, &model.Feed{}, "https://example.org/article?access_token=reader-secret")
+	if err != nil || content != paragraph(10) {
+		t.Fatalf("expected the direct scrape result, got %q, %v", content, err)
+	}
+	if chain.stepHits != 0 {
+		t.Fatalf("a signed article URL must not be sent to any third-party provider, got %d provider calls", chain.stepHits)
+	}
+}
+
 func TestIsThinCountsTextNotMarkup(t *testing.T) {
 	setConfig(t, map[string]string{"FETCH_THIN_CONTENT_THRESHOLD": "10"})
 	if !IsThin(`<p><a href="https://example.org/a-very-long-url-that-is-not-text">Comments</a></p>`) {
@@ -139,23 +255,79 @@ func TestIsThinCountsTextNotMarkup(t *testing.T) {
 }
 
 func TestUnwallRequestURL(t *testing.T) {
+	setConfig(t, nil)
 	cases := []struct {
 		pageURL, want string
 		ok            bool
 	}{
 		{"https://www.ft.com/content/e14542d9?syn-25a6b1a6=1", "https://api.unwall.app/fetch?url=https%3A%2F%2Fwww.ft.com%2Fcontent%2Fe14542d9%3Fsyn-25a6b1a6%3D1", true},
+		{"https://example.org/article?author=writer", "https://api.unwall.app/fetch?url=https%3A%2F%2Fexample.org%2Farticle%3Fauthor%3Dwriter", true},
 		{"https://elpais.com/sociedad/2026-09-15/a.html", "https://api.unwall.app/fetch?url=https%3A%2F%2Felpais.com%2Fsociedad%2F2026-09-15%2Fa.html", true},
-		{"http://nytimes.com/a#top", "https://api.unwall.app/fetch?url=http%3A%2F%2Fnytimes.com%2Fa%23top", true},
+		{"http://nytimes.com/a#top", "https://api.unwall.app/fetch?url=http%3A%2F%2Fnytimes.com%2Fa", true},
 		{"not-a-url", "", false},
 		{"javascript:alert(1)", "", false},
 		{"ftp://example.org/a", "", false},
 		{"https:///no-host", "", false},
+		{"https://example.org/a?access_token=reader-secret", "", false},
+		{"https://example.org/a?signature=signed-value", "", false},
+		{"https://example.org/a?key=access-secret", "", false},
+		{"https://example.org/a?X-Amz-Credential=reader-key&X-Amz-Signature=signed-value", "", false},
+		{"https://example.org/a?GoogleAccessId=reader-key&Expires=123&Signature=signed-value", "", false},
+		{"https://example.org/a?sv=2026-01-01&sp=r&se=2026-12-31&sig=signed-value", "", false},
+		{"https://example.org/a?oauth_token=secret", "", false},
+		{"https://example.org/a?author=writer;token=secret", "", false},
+		{"https://example.org/a?key=access-secret", "", false},
+		{"https://reader:secret@example.org/a", "", false},
+		{"http://2130706433/admin", "", false},
+		{"http://0x7f000001/admin", "", false},
+		{"http://0177.0.0.1/admin", "", false},
 	}
 	for _, c := range cases {
 		got, ok := unwallRequestURL(c.pageURL)
 		if got != c.want || ok != c.ok {
 			t.Errorf("unwallRequestURL(%q) = %q, %v; want %q, %v", c.pageURL, got, ok, c.want, c.ok)
 		}
+	}
+}
+
+func TestIsSafeFallbackURLRejectsPrivateAndMixedDNSAnswers(t *testing.T) {
+	setConfig(t, nil)
+	originalLookup := lookupFallbackHost
+	lookupFallbackHost = func(host string) ([]net.IP, error) {
+		switch host {
+		case "private.example", "127.0.0.1.nip.io":
+			return []net.IP{net.ParseIP("127.0.0.1")}, nil
+		case "mixed.example":
+			return []net.IP{net.ParseIP("8.8.8.8"), net.ParseIP("10.0.0.1")}, nil
+		case "lookup-fails.example":
+			return nil, errors.New("lookup failed")
+		default:
+			return []net.IP{net.ParseIP("8.8.8.8")}, nil
+		}
+	}
+	t.Cleanup(func() { lookupFallbackHost = originalLookup })
+
+	for _, target := range []string{
+		"http://127.0.0.1.nip.io/article",
+		"https://mixed.example/article",
+		"https://lookup-fails.example/article",
+	} {
+		if _, ok := unwallRequestURL(target); ok {
+			t.Errorf("Unwall accepted private or unresolved target %q", target)
+		}
+		if _, ok := wallhopRequestURL(target); ok {
+			t.Errorf("WallHop accepted private or unresolved target %q", target)
+		}
+	}
+	if !isSafeFallbackURL("https://public.example/article") {
+		t.Fatal("a host with only public DNS answers was rejected")
+	}
+}
+
+func TestRedactedURLForLogRemovesQueryFragmentAndUserInfo(t *testing.T) {
+	got := redactedURLForLog("https://reader:secret@example.org/article?token=reader-secret#section")
+	if got != "https://example.org/article" {
+		t.Fatalf("expected sensitive URL parts to be redacted, got %q", got)
 	}
 }
 
