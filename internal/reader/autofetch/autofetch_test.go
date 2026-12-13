@@ -69,6 +69,86 @@ func TestFetchKeepsAFullDirectScrapeAndSkipsTheFallback(t *testing.T) {
 	}
 }
 
+func TestFetchWithFallbackUsesACompleteProviderResultAfterAFullDirectScrape(t *testing.T) {
+	setConfig(t, map[string]string{"FETCH_FALLBACK_CHAIN": "unwall", "FETCH_THIN_CONTENT_THRESHOLD": "100"})
+	chain := &fakeChain{direct: paragraph(500), fallback: paragraph(200)}
+	chain.install(t)
+
+	baseURL, content, err := FetchWithFallback(nil, &model.Feed{}, "https://example.org/a")
+	if err != nil || content != paragraph(200) || baseURL != "https://unwall.example/base" {
+		t.Fatalf("expected the complete provider result even when the direct scrape is longer, got %q, %q, %v", baseURL, content, err)
+	}
+	if chain.stepHits != 1 {
+		t.Fatalf("expected one forced provider attempt, got %d", chain.stepHits)
+	}
+}
+
+func TestFetchWithFallbackKeepsTheLongerDirectResultWhenProviderIsThin(t *testing.T) {
+	setConfig(t, map[string]string{"FETCH_FALLBACK_CHAIN": "unwall", "FETCH_THIN_CONTENT_THRESHOLD": "100"})
+	chain := &fakeChain{direct: paragraph(500), fallback: paragraph(50)}
+	chain.install(t)
+
+	baseURL, content, err := FetchWithFallback(nil, &model.Feed{}, "https://example.org/a")
+	if err != nil || content != paragraph(500) || baseURL != "https://example.org/a" {
+		t.Fatalf("expected the longer direct result when the provider is thin, got %q, %q, %v", baseURL, content, err)
+	}
+	if chain.stepHits != 1 {
+		t.Fatalf("expected one forced provider attempt, got %d", chain.stepHits)
+	}
+}
+
+func TestFetchWithFallbackExhaustsProvidersAfterACompleteResult(t *testing.T) {
+	setConfig(t, map[string]string{"FETCH_FALLBACK_CHAIN": "unwall,wallhop", "FETCH_THIN_CONTENT_THRESHOLD": "100"})
+	originalScrape, originalSteps := scrapeWebsite, fallbackSteps
+	t.Cleanup(func() { scrapeWebsite, fallbackSteps = originalScrape, originalSteps })
+	scrapeWebsite = func(_ *fetcher.RequestBuilder, pageURL, _ string) (string, string, error) {
+		return pageURL, paragraph(500), nil
+	}
+	calls := []string{}
+	fallbackSteps = map[string]step{
+		"unwall": func(_ string) (string, string) {
+			calls = append(calls, "unwall")
+			return "https://unwall.example/base", paragraph(250)
+		},
+		"wallhop": func(_ string) (string, string) {
+			calls = append(calls, "wallhop")
+			return "https://wallhop.example/base", paragraph(200)
+		},
+	}
+
+	baseURL, content, err := FetchWithFallback(nil, &model.Feed{}, "https://example.org/a")
+	if err != nil || content != paragraph(200) || baseURL != "https://wallhop.example/base" {
+		t.Fatalf("expected the last complete provider result, got %q, %q, %v", baseURL, content, err)
+	}
+	if strings.Join(calls, ",") != "unwall,wallhop" {
+		t.Fatalf("expected the forced chain to exhaust providers in configured order, got %v", calls)
+	}
+}
+
+func TestFetchWithFallbackKeepsACompleteProviderResultOverLaterThinHTML(t *testing.T) {
+	setConfig(t, map[string]string{"FETCH_FALLBACK_CHAIN": "unwall,wallhop", "FETCH_THIN_CONTENT_THRESHOLD": "100"})
+	originalScrape, originalSteps := scrapeWebsite, fallbackSteps
+	t.Cleanup(func() { scrapeWebsite, fallbackSteps = originalScrape, originalSteps })
+	scrapeWebsite = func(_ *fetcher.RequestBuilder, pageURL, _ string) (string, string, error) {
+		return pageURL, paragraph(500), nil
+	}
+	complete := paragraph(250)
+	markupHeavyThin := `<p data-noise="` + strings.Repeat("x", 1000) + `">short</p>`
+	fallbackSteps = map[string]step{
+		"unwall": func(_ string) (string, string) {
+			return "https://unwall.example/base", complete
+		},
+		"wallhop": func(_ string) (string, string) {
+			return "https://wallhop.example/base", markupHeavyThin
+		},
+	}
+
+	baseURL, content, err := FetchWithFallback(nil, &model.Feed{}, "https://example.org/a")
+	if err != nil || content != complete || baseURL != "https://unwall.example/base" {
+		t.Fatalf("a later thin provider must not replace a complete provider result, got %q, %q, %v", baseURL, content, err)
+	}
+}
+
 func TestFetchUsesTheFallbackWhenDirectIsThin(t *testing.T) {
 	setConfig(t, map[string]string{"FETCH_FALLBACK_CHAIN": "unwall", "FETCH_THIN_CONTENT_THRESHOLD": "100"})
 	chain := &fakeChain{direct: paragraph(40), fallback: paragraph(500)}

@@ -3,7 +3,7 @@
 
 // Package autofetch is panfleto's fetch fallback chain: the one function both the poll path and the
 // Download button use to get an article's content. Step one is Miniflux's own scraper, unchanged;
-// the steps after it come from FETCH_FALLBACK_CHAIN and only run when step one came back thin.
+// the steps after it come from FETCH_FALLBACK_CHAIN and normally run only when step one came back thin.
 // Roadmap/01-reading-experience/article-autofetch (D1, D3).
 package autofetch // import "miniflux.app/v2/internal/reader/autofetch"
 
@@ -49,6 +49,16 @@ func IsThin(content string) bool {
 // The fallbacks only run for a feed that sends no credentials: a private feed's article links can carry
 // per-subscriber tokens, and those must not be handed to a third party.
 func Fetch(requestBuilder *fetcher.RequestBuilder, feed *model.Feed, pageURL string) (baseURL, content string, err error) {
+	return fetch(requestBuilder, feed, pageURL, false)
+}
+
+// FetchWithFallback runs the configured providers even when the direct scrape clears Miniflux's raw
+// text threshold. Editorial uses it when its cleaner still considers that body incomplete.
+func FetchWithFallback(requestBuilder *fetcher.RequestBuilder, feed *model.Feed, pageURL string) (baseURL, content string, err error) {
+	return fetch(requestBuilder, feed, pageURL, true)
+}
+
+func fetch(requestBuilder *fetcher.RequestBuilder, feed *model.Feed, pageURL string, forceFallback bool) (baseURL, content string, err error) {
 	scraperRules := feed.ScraperRules
 	baseURL, content, err = scrapeWebsite(requestBuilder, pageURL, scraperRules)
 	source := SourceDirect
@@ -56,7 +66,7 @@ func Fetch(requestBuilder *fetcher.RequestBuilder, feed *model.Feed, pageURL str
 		source = ""
 	}
 
-	if err == nil && !IsThin(content) {
+	if err == nil && !IsThin(content) && !forceFallback {
 		logSource(pageURL, source, content)
 		return baseURL, content, nil
 	}
@@ -66,6 +76,7 @@ func Fetch(requestBuilder *fetcher.RequestBuilder, feed *model.Feed, pageURL str
 		chain = nil
 	}
 
+	hasCompleteFallback := false
 	for _, name := range chain {
 		fetchStep, ok := fallbackSteps[name]
 		if !ok {
@@ -73,12 +84,29 @@ func Fetch(requestBuilder *fetcher.RequestBuilder, feed *model.Feed, pageURL str
 		}
 
 		stepBaseURL, stepContent := fetchStep(pageURL)
-		if stepContent == "" || TextLength(stepContent) <= TextLength(content) {
+		if stepContent == "" {
 			continue
+		}
+		stepIsThin := IsThin(stepContent)
+		if forceFallback {
+			// Editorial can still clean a raw-thick result down to a teaser, so exhaust
+			// the configured providers. The last complete provider wins in configured
+			// order; if none is complete, keep the longest non-empty result.
+			if stepIsThin {
+				if hasCompleteFallback || TextLength(stepContent) <= TextLength(content) {
+					continue
+				}
+			} else {
+				hasCompleteFallback = true
+			}
+		} else {
+			if TextLength(stepContent) <= TextLength(content) {
+				continue
+			}
 		}
 
 		baseURL, content, err, source = stepBaseURL, stepContent, nil, name
-		if !IsThin(content) {
+		if !forceFallback && !stepIsThin {
 			break
 		}
 	}

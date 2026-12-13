@@ -179,8 +179,30 @@ func ProcessFeedEntries(store *storage.Storage, feed *model.Feed, userID int64, 
 
 // ProcessEntryWebPage downloads the entry web page and apply rewrite rules.
 func ProcessEntryWebPage(feed *model.Feed, entry *model.Entry, user *model.User) error {
-	startTime := time.Now()
 	entry.URL = rewrite.RewriteEntryURL(feed, entry)
+	return processEntryWebPage(feed, entry, user, false)
+}
+
+// ProcessEntryWebPageWithFallback asks the configured providers to improve a direct scrape that another
+// reader has already judged incomplete after its own cleanup.
+func ProcessEntryWebPageWithFallback(feed *model.Feed, entry *model.Entry, user *model.User) error {
+	entry.URL = rewrite.RewriteEntryURL(feed, entry)
+	return processEntryWebPage(feed, entry, user, true)
+}
+
+// ProcessEntryWebPageAtURL fetches an explicitly cited publisher URL instead of the feed entry URL.
+// The feed's scraper selector describes its own site (for example, an aggregator), so use readability
+// for the cited publisher while retaining the shared fallback chain and feed-level privacy rules.
+func ProcessEntryWebPageAtURL(feed *model.Feed, entry *model.Entry, user *model.User, pageURL string) error {
+	feedCopy := *feed
+	feedCopy.ScraperRules = ""
+	entry.URL = pageURL
+	entry.Content = ""
+	return processEntryWebPage(&feedCopy, entry, user, true)
+}
+
+func processEntryWebPage(feed *model.Feed, entry *model.Entry, user *model.User, forceFallback bool) error {
+	startTime := time.Now()
 
 	requestBuilder := fetcher.NewRequestBuilder().
 		WithUserAgent(feed.UserAgent, config.Opts.HTTPClientUserAgent()).
@@ -193,11 +215,13 @@ func ProcessEntryWebPage(feed *model.Feed, entry *model.Entry, user *model.User)
 		IgnoreTLSErrors(feed.AllowSelfSignedCertificates).
 		DisableHTTP2(feed.DisableHTTP2)
 
-	webpageBaseURL, extractedContent, scraperErr := autofetch.Fetch(
-		requestBuilder,
-		feed,
-		entry.URL,
-	)
+	var webpageBaseURL, extractedContent string
+	var scraperErr error
+	if forceFallback {
+		webpageBaseURL, extractedContent, scraperErr = autofetch.FetchWithFallback(requestBuilder, feed, entry.URL)
+	} else {
+		webpageBaseURL, extractedContent, scraperErr = autofetch.Fetch(requestBuilder, feed, entry.URL)
+	}
 
 	if config.Opts.HasMetricsCollector() {
 		status := metric.StatusSuccess
