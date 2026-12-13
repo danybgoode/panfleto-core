@@ -4,6 +4,7 @@
 package processor // import "miniflux.app/v2/internal/reader/processor"
 
 import (
+	"errors"
 	"log/slog"
 	"net/url"
 	"slices"
@@ -198,7 +199,9 @@ func ProcessEntryWebPageAtURL(feed *model.Feed, entry *model.Entry, user *model.
 	feedCopy.ScraperRules = ""
 	feedCopy.RewriteRules = ""
 	originalURL, originalFeed := entry.URL, entry.Feed
+	originalContent, originalReadingTime := entry.Content, entry.ReadingTime
 	entry.URL = pageURL
+	// The aggregator body and reading time must not be mistaken for cited publisher content.
 	entry.Content = ""
 	entry.ReadingTime = 0
 	entry.Feed = &feedCopy
@@ -206,7 +209,17 @@ func ProcessEntryWebPageAtURL(feed *model.Feed, entry *model.Entry, user *model.
 		entry.URL = originalURL
 		entry.Feed = originalFeed
 	}()
-	return processEntryWebPage(&feedCopy, entry, user, forceFallback)
+	if err := processEntryWebPage(&feedCopy, entry, user, forceFallback); err != nil {
+		entry.Content = originalContent
+		entry.ReadingTime = originalReadingTime
+		return err
+	}
+	if autofetch.TextLength(entry.Content) == 0 {
+		entry.Content = originalContent
+		entry.ReadingTime = originalReadingTime
+		return errors.New("no content extracted from cited article")
+	}
+	return nil
 }
 
 func processEntryWebPage(feed *model.Feed, entry *model.Entry, user *model.User, forceFallback bool) error {

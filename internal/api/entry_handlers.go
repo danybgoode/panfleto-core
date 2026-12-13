@@ -516,23 +516,14 @@ func (h *handler) fetchContentHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	fetchCited := request.QueryBoolParam(r, "fetch_cited", false)
-	if fetchCited {
-		if !isTechmemeEntry(entry, feed) {
-			response.JSONBadRequest(w, r, errors.New("fetch_cited is only supported for Techmeme entries"))
-			return
-		}
-		sourceURL := extractCitedArticleURL(entry.Content)
-		if sourceURL == "" {
-			response.JSONBadRequest(w, r, errors.New("entry has no cited article URL"))
-			return
-		}
-		if request.QueryBoolParam(r, "update_content", false) {
-			response.JSONBadRequest(w, r, errors.New("cited source content cannot replace the feed entry"))
-			return
-		}
-		err = processor.ProcessEntryWebPageAtURL(feed, entry, user, sourceURL, request.QueryBoolParam(r, "force_fallback", false))
-	} else if request.QueryBoolParam(r, "force_fallback", false) {
+	fetchOptions, err := parseFetchContentOptions(r, entry, feed)
+	if err != nil {
+		response.JSONBadRequest(w, r, err)
+		return
+	}
+	if fetchOptions.CitedURL != "" {
+		err = processor.ProcessEntryWebPageAtURL(feed, entry, user, fetchOptions.CitedURL, fetchOptions.ForceFallback)
+	} else if fetchOptions.ForceFallback {
 		err = processor.ProcessEntryWebPageWithFallback(feed, entry, user)
 	} else {
 		err = processor.ProcessEntryWebPage(feed, entry, user)
@@ -542,8 +533,7 @@ func (h *handler) fetchContentHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	shouldUpdateContent := request.QueryBoolParam(r, "update_content", false)
-	if shouldUpdateContent {
+	if fetchOptions.UpdateContent {
 		if err := h.store.UpdateEntryTitleAndContent(entry); err != nil {
 			response.JSONServerError(w, r, err)
 			return
@@ -553,8 +543,35 @@ func (h *handler) fetchContentHandler(w http.ResponseWriter, r *http.Request) {
 	response.JSON(w, r, entryContentResponse{Content: mediaproxy.RewriteDocumentWithAbsoluteProxyURL(entry.Content), ReadingTime: entry.ReadingTime})
 }
 
+type fetchContentOptions struct {
+	CitedURL      string
+	ForceFallback bool
+	UpdateContent bool
+}
+
+func parseFetchContentOptions(r *http.Request, entry *model.Entry, feed *model.Feed) (fetchContentOptions, error) {
+	options := fetchContentOptions{
+		ForceFallback: request.QueryBoolParam(r, "force_fallback", false),
+		UpdateContent: request.QueryBoolParam(r, "update_content", false),
+	}
+	if !request.QueryBoolParam(r, "fetch_cited", false) {
+		return options, nil
+	}
+	if options.UpdateContent {
+		return fetchContentOptions{}, errors.New("cited source content cannot replace the feed entry")
+	}
+	if !isTechmemeEntry(entry, feed) {
+		return fetchContentOptions{}, errors.New("fetch_cited is only supported for Techmeme entries")
+	}
+	options.CitedURL = extractCitedArticleURL(entry.Content)
+	if options.CitedURL == "" {
+		return fetchContentOptions{}, errors.New("entry has no cited article URL")
+	}
+	return options, nil
+}
+
 func isTechmemeEntry(entry *model.Entry, feed *model.Feed) bool {
-	for _, raw := range []string{entry.URL, feed.SiteURL, feed.FeedURL} {
+	for _, raw := range []string{feed.SiteURL, feed.FeedURL} {
 		parsed, err := url.Parse(raw)
 		if err != nil {
 			continue
@@ -604,7 +621,8 @@ func extractCitedArticleURL(content string) string {
 		}
 		for _, excluded := range []string{
 			"techmeme.com", "twitter.com", "x.com", "bsky.app", "facebook.com", "linkedin.com",
-			"instagram.com", "threads.net", "t.co", "bit.ly", "buff.ly", "ow.ly", "tinyurl.com",
+			"instagram.com", "threads.net", "youtube.com", "youtu.be", "reddit.com", "mastodon.social", "mastodon.online",
+			"t.co", "bit.ly", "buff.ly", "ow.ly", "tinyurl.com",
 			"tiny.cc", "goo.gl", "is.gd", "rb.gy", "rebrand.ly", "shorturl.at", "bit.do",
 			"lnkd.in", "news.ycombinator.com", "doubleclick.net", "googleadservices.com", "taboola.com", "outbrain.com",
 		} {

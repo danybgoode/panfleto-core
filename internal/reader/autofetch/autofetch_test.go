@@ -97,7 +97,7 @@ func TestFetchWithFallbackKeepsTheLongerDirectResultWhenProviderIsThin(t *testin
 	}
 }
 
-func TestFetchWithFallbackExhaustsProvidersAfterACompleteResult(t *testing.T) {
+func TestFetchWithFallbackExhaustsProvidersAndKeepsTheLongestCompleteResult(t *testing.T) {
 	setConfig(t, map[string]string{"FETCH_FALLBACK_CHAIN": "unwall,wallhop", "FETCH_THIN_CONTENT_THRESHOLD": "100"})
 	originalScrape, originalSteps := scrapeWebsite, fallbackSteps
 	t.Cleanup(func() { scrapeWebsite, fallbackSteps = originalScrape, originalSteps })
@@ -117,11 +117,29 @@ func TestFetchWithFallbackExhaustsProvidersAfterACompleteResult(t *testing.T) {
 	}
 
 	baseURL, content, err := FetchWithFallback(nil, &model.Feed{}, "https://example.org/a")
-	if err != nil || content != paragraph(200) || baseURL != "https://wallhop.example/base" {
-		t.Fatalf("expected the last complete provider result, got %q, %q, %v", baseURL, content, err)
+	if err != nil || content != paragraph(250) || baseURL != "https://unwall.example/base" {
+		t.Fatalf("expected the longest complete provider result, got %q, %q, %v", baseURL, content, err)
 	}
 	if strings.Join(calls, ",") != "unwall,wallhop" {
 		t.Fatalf("expected the forced chain to exhaust providers in configured order, got %v", calls)
+	}
+}
+
+func TestFetchWithFallbackPrefersALongerLaterCompleteProvider(t *testing.T) {
+	setConfig(t, map[string]string{"FETCH_FALLBACK_CHAIN": "unwall,wallhop", "FETCH_THIN_CONTENT_THRESHOLD": "100"})
+	originalScrape, originalSteps := scrapeWebsite, fallbackSteps
+	t.Cleanup(func() { scrapeWebsite, fallbackSteps = originalScrape, originalSteps })
+	scrapeWebsite = func(_ *fetcher.RequestBuilder, pageURL, _ string) (string, string, error) {
+		return pageURL, paragraph(500), nil
+	}
+	fallbackSteps = map[string]step{
+		"unwall":  func(_ string) (string, string) { return "https://unwall.example/base", paragraph(150) },
+		"wallhop": func(_ string) (string, string) { return "https://wallhop.example/base", paragraph(250) },
+	}
+
+	baseURL, content, err := FetchWithFallback(nil, &model.Feed{}, "https://example.org/a")
+	if err != nil || content != paragraph(250) || baseURL != "https://wallhop.example/base" {
+		t.Fatalf("expected the longer later provider result, got %q, %q, %v", baseURL, content, err)
 	}
 }
 

@@ -77,6 +77,7 @@ func fetch(requestBuilder *fetcher.RequestBuilder, feed *model.Feed, pageURL str
 	}
 
 	hasCompleteFallback := false
+	completeFallbackLength := 0
 	for _, name := range chain {
 		fetchStep, ok := fallbackSteps[name]
 		if !ok {
@@ -91,14 +92,19 @@ func fetch(requestBuilder *fetcher.RequestBuilder, feed *model.Feed, pageURL str
 		if forceFallback {
 			// Editorial can still clean a raw-thick result down to a teaser, so exhaust
 			// the configured providers. This API returns one candidate, so prefer the
-			// last complete source in the explicitly configured escalation order; if
-			// none is complete, keep the longest non-empty result.
+			// longest complete provider result; if none is complete, keep the longest
+			// non-empty result.
 			if stepIsThin {
 				if hasCompleteFallback || TextLength(stepContent) <= TextLength(content) {
 					continue
 				}
 			} else {
+				stepLength := TextLength(stepContent)
+				if hasCompleteFallback && stepLength <= completeFallbackLength {
+					continue
+				}
 				hasCompleteFallback = true
+				completeFallbackLength = stepLength
 			}
 		} else {
 			if TextLength(stepContent) <= TextLength(content) {

@@ -4,6 +4,7 @@
 package api // import "miniflux.app/v2/internal/api"
 
 import (
+	"net/http/httptest"
 	"testing"
 
 	"miniflux.app/v2/internal/model"
@@ -16,10 +17,11 @@ func TestIsTechmemeEntry(t *testing.T) {
 		feed  model.Feed
 		want  bool
 	}{
-		{name: "Techmeme entry", entry: model.Entry{URL: "https://www.techmeme.com/260101/p1"}, want: true},
-		{name: "Techmeme trailing dot", entry: model.Entry{URL: "https://techmeme.com./260101/p1"}, want: true},
+		{name: "Techmeme feed URL", feed: model.Feed{FeedURL: "https://www.techmeme.com/feed.xml"}, want: true},
+		{name: "Techmeme trailing dot", feed: model.Feed{SiteURL: "https://techmeme.com./"}, want: true},
 		{name: "Techmeme feed site", feed: model.Feed{SiteURL: "https://techmeme.com/"}, want: true},
 		{name: "other publication", entry: model.Entry{URL: "https://nytimes.com/2026/01/01/news.html"}, want: false},
+		{name: "non-Techmeme feed linking to Techmeme", entry: model.Entry{URL: "https://techmeme.com/260101/p1"}, feed: model.Feed{SiteURL: "https://example.org"}, want: false},
 		{name: "localhost is not Techmeme", entry: model.Entry{URL: "http://localhost:8080/"}, want: false},
 		{name: "private IP is not Techmeme", entry: model.Entry{URL: "http://192.168.1.5/"}, want: false},
 	} {
@@ -43,13 +45,53 @@ func TestExtractCitedArticleURL(t *testing.T) {
 		{name: "private IPv6 skipped", content: `<a href="http://[::1]/admin">local</a><a href="https://example.org/story">article</a>`, want: "https://example.org/story"},
 		{name: "localhost skipped", content: `<a href="http://service.localhost/admin">local</a><a href="https://example.org/story">article</a>`, want: "https://example.org/story"},
 		{name: "localhost trailing dot skipped", content: `<a href="http://localhost./admin">local</a><a href="https://example.org/story">article</a>`, want: "https://example.org/story"},
-		{name: "common shorteners and ad links skipped", content: `<a href="https://buff.ly/short">short</a><a href="https://ow.ly/short">short</a><a href="https://doubleclick.net/ad">ad</a><a href="https://example.org/story">article</a>`, want: "https://example.org/story"},
+		{name: "common shorteners social and ad links skipped", content: `<a href="https://buff.ly/short">short</a><a href="https://ow.ly/short">short</a><a href="https://youtube.com/watch?v=1">video</a><a href="https://mastodon.social/@user/1">social</a><a href="https://doubleclick.net/ad">ad</a><a href="https://example.org/story">article</a>`, want: "https://example.org/story"},
 		{name: "URL credentials skipped", content: `<a href="https://reader:token@publisher.example/story">private</a><a href="https://example.org/story">article</a>`, want: "https://example.org/story"},
 		{name: "no eligible links", content: `<a href="https://t.co/short">short</a><a href="javascript:alert(1)">bad</a>`, want: ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := extractCitedArticleURL(tc.content); got != tc.want {
 				t.Fatalf("extractCitedArticleURL() = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestParseFetchContentOptions(t *testing.T) {
+	techmemeEntry := model.Entry{
+		URL:     "https://techmeme.com/261213/p3",
+		Content: `<a href="https://nytimes.com/story">Publisher story</a>`,
+	}
+	techmemeFeed := model.Feed{SiteURL: "https://techmeme.com/"}
+	for _, tc := range []struct {
+		name      string
+		query     string
+		entry     model.Entry
+		feed      model.Feed
+		want      fetchContentOptions
+		wantError bool
+	}{
+		{name: "default direct scrape", entry: model.Entry{URL: "https://example.org/story"}, feed: model.Feed{SiteURL: "https://example.org"}},
+		{name: "forced provider chain", query: "?force_fallback=true", entry: model.Entry{URL: "https://example.org/story"}, feed: model.Feed{SiteURL: "https://example.org"}, want: fetchContentOptions{ForceFallback: true}},
+		{name: "cited Techmeme link", query: "?fetch_cited=true&force_fallback=true", entry: techmemeEntry, feed: techmemeFeed, want: fetchContentOptions{CitedURL: "https://nytimes.com/story", ForceFallback: true}},
+		{name: "cited source cannot update aggregator", query: "?fetch_cited=true&update_content=true", entry: techmemeEntry, feed: techmemeFeed, wantError: true},
+		{name: "cited fetch only accepts Techmeme", query: "?fetch_cited=true", entry: model.Entry{URL: "https://example.org/story", Content: techmemeEntry.Content}, feed: model.Feed{SiteURL: "https://example.org"}, wantError: true},
+		{name: "cited fetch needs a publisher link", query: "?fetch_cited=true", entry: model.Entry{URL: techmemeEntry.URL}, feed: techmemeFeed, wantError: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := httptest.NewRequest("GET", "/v1/entries/1/fetch-content"+tc.query, nil)
+			got, err := parseFetchContentOptions(r, &tc.entry, &tc.feed)
+			if tc.wantError {
+				if err == nil {
+					t.Fatal("expected an invalid fetch-content request to be rejected")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("parseFetchContentOptions() error = %v", err)
+			}
+			if got != tc.want {
+				t.Fatalf("parseFetchContentOptions() = %+v, want %+v", got, tc.want)
 			}
 		})
 	}
