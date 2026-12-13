@@ -193,12 +193,20 @@ func ProcessEntryWebPageWithFallback(feed *model.Feed, entry *model.Entry, user 
 // ProcessEntryWebPageAtURL fetches an explicitly cited publisher URL instead of the feed entry URL.
 // The feed's scraper selector describes its own site (for example, an aggregator), so use readability
 // for the cited publisher while retaining the shared fallback chain and feed-level privacy rules.
-func ProcessEntryWebPageAtURL(feed *model.Feed, entry *model.Entry, user *model.User, pageURL string) error {
+func ProcessEntryWebPageAtURL(feed *model.Feed, entry *model.Entry, user *model.User, pageURL string, forceFallback bool) error {
 	feedCopy := *feed
 	feedCopy.ScraperRules = ""
+	feedCopy.RewriteRules = ""
+	originalURL, originalFeed := entry.URL, entry.Feed
 	entry.URL = pageURL
 	entry.Content = ""
-	return processEntryWebPage(&feedCopy, entry, user, true)
+	entry.ReadingTime = 0
+	entry.Feed = &feedCopy
+	defer func() {
+		entry.URL = originalURL
+		entry.Feed = originalFeed
+	}()
+	return processEntryWebPage(&feedCopy, entry, user, forceFallback)
 }
 
 func processEntryWebPage(feed *model.Feed, entry *model.Entry, user *model.User, forceFallback bool) error {

@@ -519,7 +519,7 @@ func (h *handler) fetchContentHandler(w http.ResponseWriter, r *http.Request) {
 	fetchCited := request.QueryBoolParam(r, "fetch_cited", false)
 	if fetchCited {
 		if !isTechmemeEntry(entry, feed) {
-			response.JSONBadRequest(w, r, errors.New("invalid cited source URL"))
+			response.JSONBadRequest(w, r, errors.New("fetch_cited is only supported for Techmeme entries"))
 			return
 		}
 		sourceURL := extractCitedArticleURL(entry.Content)
@@ -531,7 +531,7 @@ func (h *handler) fetchContentHandler(w http.ResponseWriter, r *http.Request) {
 			response.JSONBadRequest(w, r, errors.New("cited source content cannot replace the feed entry"))
 			return
 		}
-		err = processor.ProcessEntryWebPageAtURL(feed, entry, user, sourceURL)
+		err = processor.ProcessEntryWebPageAtURL(feed, entry, user, sourceURL, request.QueryBoolParam(r, "force_fallback", false))
 	} else if request.QueryBoolParam(r, "force_fallback", false) {
 		err = processor.ProcessEntryWebPageWithFallback(feed, entry, user)
 	} else {
@@ -604,7 +604,9 @@ func extractCitedArticleURL(content string) string {
 		}
 		for _, excluded := range []string{
 			"techmeme.com", "twitter.com", "x.com", "bsky.app", "facebook.com", "linkedin.com",
-			"instagram.com", "threads.net", "t.co", "bit.ly", "news.ycombinator.com",
+			"instagram.com", "threads.net", "t.co", "bit.ly", "buff.ly", "ow.ly", "tinyurl.com",
+			"tiny.cc", "goo.gl", "is.gd", "rb.gy", "rebrand.ly", "shorturl.at", "bit.do",
+			"lnkd.in", "news.ycombinator.com", "doubleclick.net", "googleadservices.com", "taboola.com", "outbrain.com",
 		} {
 			if host == excluded || strings.HasSuffix(host, "."+excluded) {
 				return true

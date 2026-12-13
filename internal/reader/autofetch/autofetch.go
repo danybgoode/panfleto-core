@@ -90,8 +90,9 @@ func fetch(requestBuilder *fetcher.RequestBuilder, feed *model.Feed, pageURL str
 		stepIsThin := IsThin(stepContent)
 		if forceFallback {
 			// Editorial can still clean a raw-thick result down to a teaser, so exhaust
-			// the configured providers. The last complete provider wins in configured
-			// order; if none is complete, keep the longest non-empty result.
+			// the configured providers. This API returns one candidate, so prefer the
+			// last complete source in the explicitly configured escalation order; if
+			// none is complete, keep the longest non-empty result.
 			if stepIsThin {
 				if hasCompleteFallback || TextLength(stepContent) <= TextLength(content) {
 					continue

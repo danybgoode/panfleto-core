@@ -43,6 +43,8 @@ func TestExtractCitedArticleURL(t *testing.T) {
 		{name: "private IPv6 skipped", content: `<a href="http://[::1]/admin">local</a><a href="https://example.org/story">article</a>`, want: "https://example.org/story"},
 		{name: "localhost skipped", content: `<a href="http://service.localhost/admin">local</a><a href="https://example.org/story">article</a>`, want: "https://example.org/story"},
 		{name: "localhost trailing dot skipped", content: `<a href="http://localhost./admin">local</a><a href="https://example.org/story">article</a>`, want: "https://example.org/story"},
+		{name: "common shorteners and ad links skipped", content: `<a href="https://buff.ly/short">short</a><a href="https://ow.ly/short">short</a><a href="https://doubleclick.net/ad">ad</a><a href="https://example.org/story">article</a>`, want: "https://example.org/story"},
+		{name: "URL credentials skipped", content: `<a href="https://reader:token@publisher.example/story">private</a><a href="https://example.org/story">article</a>`, want: "https://example.org/story"},
 		{name: "no eligible links", content: `<a href="https://t.co/short">short</a><a href="javascript:alert(1)">bad</a>`, want: ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
