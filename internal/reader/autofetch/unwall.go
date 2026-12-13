@@ -44,14 +44,18 @@ var (
 	unwallSleep = time.Sleep
 )
 
-// unwallRequestURL passes the entry URL whole, as one encoded query parameter (decision 5). Only
-// absolute http(s) URLs are sent: the API answers 400 to anything without a scheme.
+// unwallRequestURL passes the article URL as one encoded query parameter after validating the host
+// and removing its fragment, which the publisher never receives over HTTP.
 func unwallRequestURL(pageURL string) (string, bool) {
-	parsed, err := url.Parse(pageURL)
-	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
+	if !isSafeFallbackURL(pageURL) {
 		return "", false
 	}
-	return unwallAPIURL + "?" + url.Values{"url": {pageURL}}.Encode(), true
+	parsed, err := url.Parse(pageURL)
+	if err != nil {
+		return "", false
+	}
+	parsed.Fragment = ""
+	return unwallAPIURL + "?" + url.Values{"url": {parsed.String()}}.Encode(), true
 }
 
 type unwallResponse struct {
@@ -61,17 +65,12 @@ type unwallResponse struct {
 }
 
 func fetchFromUnwall(pageURL string) (baseURL, content string) {
-	requestURL, ok := unwallRequestURL(pageURL)
-	if !ok {
-		return "", ""
-	}
-
 	if cached, found := unwallState.cached(pageURL); found {
 		return cached.baseURL, cached.content
 	}
 
 	if wait := unwallState.cooldown(unwallNow()); wait > 0 {
-		slog.Debug("Fetch fallback unwall is cooling down", slog.String("entry_url", pageURL), slog.Duration("remaining", wait))
+		slog.Debug("Fetch fallback unwall is cooling down", slog.String("entry_url", redactedURLForLog(pageURL)), slog.Duration("remaining", wait))
 		return "", ""
 	}
 
@@ -81,6 +80,12 @@ func fetchFromUnwall(pageURL string) (baseURL, content string) {
 		unwallSleep(wait)
 	}
 
+	// Re-resolve after any rate-limit sleep, immediately before sending the URL to Unwall.
+	requestURL, ok := unwallRequestURL(pageURL)
+	if !ok {
+		return "", ""
+	}
+
 	response, clientErr := unwallExecute(requestURL)
 	responseHandler := fetcher.NewResponseHandler(response, clientErr)
 	defer responseHandler.Close()
@@ -88,13 +93,13 @@ func fetchFromUnwall(pageURL string) (baseURL, content string) {
 	unwallState.observe(response, clientErr, unwallNow())
 
 	if localizedError := responseHandler.LocalizedError(); localizedError != nil {
-		slog.Warn("Fetch fallback unwall missed", slog.String("entry_url", pageURL), slog.Any("error", localizedError.Error()))
+		slog.Warn("Fetch fallback unwall missed", slog.String("entry_url", redactedURLForLog(pageURL)), slog.Any("error", localizedError.Error()))
 		return "", ""
 	}
 
 	body, localizedError := responseHandler.ReadBody(config.Opts.HTTPClientMaxBodySize())
 	if localizedError != nil {
-		slog.Warn("Fetch fallback unwall missed", slog.String("entry_url", pageURL), slog.Any("error", localizedError.Error()))
+		slog.Warn("Fetch fallback unwall missed", slog.String("entry_url", redactedURLForLog(pageURL)), slog.Any("error", localizedError.Error()))
 		return "", ""
 	}
 
@@ -108,7 +113,7 @@ func fetchFromUnwall(pageURL string) (baseURL, content string) {
 func extractUnwallBody(pageURL string, body []byte) (baseURL, content string) {
 	var payload unwallResponse
 	if err := json.Unmarshal(body, &payload); err != nil || payload.HTML == "" || payload.Challenge {
-		slog.Warn("Fetch fallback unwall returned no article", slog.String("entry_url", pageURL), slog.Bool("challenge", payload.Challenge))
+		slog.Warn("Fetch fallback unwall returned no article", slog.String("entry_url", redactedURLForLog(pageURL)), slog.Bool("challenge", payload.Challenge))
 		return "", ""
 	}
 

@@ -10,24 +10,21 @@ import (
 	"miniflux.app/v2/internal/model"
 )
 
-func TestIsTechmemeEntry(t *testing.T) {
+func TestIsTechmemeFeed(t *testing.T) {
 	for _, tc := range []struct {
-		name  string
-		entry model.Entry
-		feed  model.Feed
-		want  bool
+		name string
+		feed model.Feed
+		want bool
 	}{
 		{name: "Techmeme feed URL", feed: model.Feed{FeedURL: "https://www.techmeme.com/feed.xml"}, want: true},
 		{name: "Techmeme trailing dot", feed: model.Feed{SiteURL: "https://techmeme.com./"}, want: true},
 		{name: "Techmeme feed site", feed: model.Feed{SiteURL: "https://techmeme.com/"}, want: true},
-		{name: "other publication", entry: model.Entry{URL: "https://nytimes.com/2026/01/01/news.html"}, want: false},
-		{name: "non-Techmeme feed linking to Techmeme", entry: model.Entry{URL: "https://techmeme.com/260101/p1"}, feed: model.Feed{SiteURL: "https://example.org"}, want: false},
-		{name: "localhost is not Techmeme", entry: model.Entry{URL: "http://localhost:8080/"}, want: false},
-		{name: "private IP is not Techmeme", entry: model.Entry{URL: "http://192.168.1.5/"}, want: false},
+		{name: "other publication", want: false},
+		{name: "non-Techmeme feed", feed: model.Feed{SiteURL: "https://example.org"}, want: false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := isTechmemeEntry(&tc.entry, &tc.feed); got != tc.want {
-				t.Fatalf("isTechmemeEntry() = %v, want %v", got, tc.want)
+			if got := isTechmemeFeed(&tc.feed); got != tc.want {
+				t.Fatalf("isTechmemeFeed() = %v, want %v", got, tc.want)
 			}
 		})
 	}
@@ -37,6 +34,7 @@ func TestExtractCitedArticleURL(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		content string
+		title   string
 		want    string
 	}{
 		{name: "first eligible publisher link", content: `<a href="https://x.com/story">social</a><a href="https://www.nytimes.com/story?a=1&amp;b=2#top">article</a><a href="https://example.org/next">next</a>`, want: "https://www.nytimes.com/story?a=1&b=2"},
@@ -47,10 +45,11 @@ func TestExtractCitedArticleURL(t *testing.T) {
 		{name: "localhost trailing dot skipped", content: `<a href="http://localhost./admin">local</a><a href="https://example.org/story">article</a>`, want: "https://example.org/story"},
 		{name: "common shorteners social and ad links skipped", content: `<a href="https://buff.ly/short">short</a><a href="https://ow.ly/short">short</a><a href="https://youtube.com/watch?v=1">video</a><a href="https://mastodon.social/@user/1">social</a><a href="https://doubleclick.net/ad">ad</a><a href="https://example.org/story">article</a>`, want: "https://example.org/story"},
 		{name: "URL credentials skipped", content: `<a href="https://reader:token@publisher.example/story">private</a><a href="https://example.org/story">article</a>`, want: "https://example.org/story"},
+		{name: "title match beats earlier sponsor and homepage links", content: `<a href="https://sponsor.example/ad">Sponsored placement</a><a href="https://publisher.example/">Publisher</a><a href="https://publisher.example/big-story">A detailed headline for the actual article</a>`, title: "A detailed headline for the actual article - Publisher", want: "https://publisher.example/big-story"},
 		{name: "no eligible links", content: `<a href="https://t.co/short">short</a><a href="javascript:alert(1)">bad</a>`, want: ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := extractCitedArticleURL(tc.content); got != tc.want {
+			if got := extractCitedArticleURL(tc.content, tc.title); got != tc.want {
 				t.Fatalf("extractCitedArticleURL() = %q, want %q", got, tc.want)
 			}
 		})
